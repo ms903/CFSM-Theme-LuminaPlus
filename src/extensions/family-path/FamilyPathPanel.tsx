@@ -357,8 +357,9 @@ export function FamilyPathPanel({ id }: { id: string }) {
                   },
                 )}
               </span>
-            ) : icmpFreshAgainstUdp &&
-              path?.loss_percent != null &&
+            ) : path?.probe_protocol === "udp-echo" &&
+              icmpFreshAgainstUdp &&
+              path.loss_percent != null &&
               path.loss_percent >= 100 &&
               path.icmp_rtt_median_ms != null ? (
               <span className="family-divergence is-split">

@@ -17,6 +17,7 @@ import {
   pathChartPoints,
   TriggerResponseSchema,
   type FamilyPath,
+  type FamilySite,
 } from "../api";
 import { familyEn, familyEs, familyZh, ft } from "../i18n";
 import { FamilyPathProvider, useFamilyPaths } from "../FamilyPathProvider";
@@ -712,28 +713,40 @@ describe("detail panel, D1-safe latency history caching, and legacy history comp
 
   it("guards ICMP divergence against stale samples (>15m) and guides guests back to 24h on 7d 401", async () => {
     expect(
-      icmpDivergenceMs({
-        rtt_median_ms: 70,
-        icmp_rtt_median_ms: 40,
-        latency_at: now,
-        icmp_at: now - 5 * 60_000,
-      }),
+      icmpDivergenceMs(
+        {
+          probe_protocol: "udp-echo",
+          rtt_median_ms: 70,
+          icmp_rtt_median_ms: 40,
+          latency_at: now,
+          icmp_at: now - 5 * 60_000,
+        },
+        now,
+      ),
     ).toBe(30);
     expect(
-      icmpDivergenceMs({
-        rtt_median_ms: 70,
-        icmp_rtt_median_ms: 40,
-        latency_at: now,
-        icmp_at: now - 16 * 60_000,
-      }),
+      icmpDivergenceMs(
+        {
+          probe_protocol: "udp-echo",
+          rtt_median_ms: 70,
+          icmp_rtt_median_ms: 40,
+          latency_at: now,
+          icmp_at: now - 16 * 60_000,
+        },
+        now,
+      ),
     ).toBeNull();
     expect(
-      icmpDivergenceMs({
-        rtt_median_ms: 70,
-        icmp_rtt_median_ms: 40,
-        latency_at: now,
-        icmp_at: 0,
-      }),
+      icmpDivergenceMs(
+        {
+          probe_protocol: "udp-echo",
+          rtt_median_ms: 70,
+          icmp_rtt_median_ms: 40,
+          latency_at: now,
+          icmp_at: 0,
+        },
+        now,
+      ),
     ).toBeNull();
 
     const staleIcmpPath: FamilyPath = {
@@ -836,6 +849,7 @@ describe("detail panel, D1-safe latency history caching, and legacy history comp
     expect(
       icmpDivergenceMs(
         {
+          probe_protocol: "udp-echo",
           rtt_median_ms: 75,
           icmp_rtt_median_ms: 35,
           latency_at: fortyThreeMinAgo,
@@ -854,7 +868,7 @@ describe("detail panel, D1-safe latency history caching, and legacy history comp
       paths: [
         {
           ...basePath,
-          probe_protocol: "quic",
+          probe_protocol: "udp-echo",
           vps_to_home_single_mbps: null,
           rtt_median_ms: 75,
           icmp_rtt_median_ms: 35,
@@ -920,5 +934,187 @@ describe("detail panel, D1-safe latency history caching, and legacy history comp
     await flush();
 
     expect(container.textContent).not.toContain("UDP 100% 丢包 · ICMP");
+  });
+
+  it("never mislabels legacy QUIC failures/RTT gaps as UDP 100% loss or UDP/ICMP route split, while keeping udp-echo diagnostics", async () => {
+    // QUIC 100% light-probe failure with fresh ICMP 0.0 ms
+    mocks.getPaths.mockResolvedValue({
+      can_trigger: false,
+      bandwidth_interval_hours: 6,
+      bandwidth_duration_seconds: 15,
+      schedule: null,
+      paths: [
+        {
+          ...basePath,
+          probe_protocol: "quic",
+          latency_status: "error",
+          rtt_median_ms: null,
+          rtt_p95_ms: null,
+          loss_percent: 100,
+          latency_error: "all light probes failed",
+          latency_at: now - 10_000,
+          icmp_at: now - 20_000,
+          icmp_rtt_median_ms: 0.0,
+          icmp_loss_percent: 0,
+        },
+      ],
+    });
+
+    await act(async () =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            MemoryRouter,
+            { initialEntries: ["/server/a?section=home-path&family=ipv4"] },
+            createElement(FamilyPathProvider, null, createElement(FamilyPathPanel, { id: "a" })),
+          ),
+        ),
+      ),
+    );
+    await flush();
+
+    expect(container.textContent).toContain("QUIC");
+    expect(container.textContent).toContain("0.0 ms");
+    expect(container.textContent).not.toContain("UDP 100% 丢包");
+    expect(container.textContent).not.toContain("疑似 UDP/ICMP 路径分流");
+
+    // QUIC fresh 90ms vs ICMP 20ms -> still must NOT claim UDP/ICMP route split
+    client.clear();
+    mocks.getPaths.mockResolvedValue({
+      can_trigger: false,
+      bandwidth_interval_hours: 6,
+      bandwidth_duration_seconds: 15,
+      schedule: null,
+      paths: [
+        {
+          ...basePath,
+          probe_protocol: "quic",
+          latency_status: "ok",
+          rtt_median_ms: 90,
+          loss_percent: 0,
+          latency_at: now - 10_000,
+          icmp_at: now - 20_000,
+          icmp_rtt_median_ms: 20,
+          icmp_loss_percent: 0,
+        },
+      ],
+    });
+    await act(async () =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            MemoryRouter,
+            { initialEntries: ["/server/a?section=home-path&family=ipv4"] },
+            createElement(FamilyPathProvider, null, createElement(FamilyPathPanel, { id: "a" })),
+          ),
+        ),
+      ),
+    );
+    await flush();
+    expect(container.textContent).toContain("QUIC");
+    expect(container.textContent).toContain("20.0 ms");
+    expect(container.textContent).not.toContain("疑似 UDP/ICMP 路径分流");
+
+    // Positive control: udp-echo 100% loss + fresh ICMP 19.4 ms DOES show UDP 100% 丢包 · ICMP 19.4 ms
+    client.clear();
+    mocks.getPaths.mockResolvedValue({
+      can_trigger: false,
+      bandwidth_interval_hours: 24,
+      bandwidth_duration_seconds: 15,
+      schedule: null,
+      paths: [
+        {
+          ...basePath,
+          probe_protocol: "udp-echo",
+          latency_status: "error",
+          rtt_median_ms: null,
+          loss_percent: 100,
+          latency_at: now - 10_000,
+          icmp_at: now - 20_000,
+          icmp_rtt_median_ms: 19.4,
+          icmp_loss_percent: 0,
+        },
+      ],
+    });
+    await act(async () =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            MemoryRouter,
+            { initialEntries: ["/server/a?section=home-path&family=ipv4"] },
+            createElement(FamilyPathProvider, null, createElement(FamilyPathPanel, { id: "a" })),
+          ),
+        ),
+      ),
+    );
+    await flush();
+    expect(container.textContent).toContain("UDP 100% 丢包 · ICMP 19.4 ms");
+  });
+
+  it("parses omitted requested_at as null and preserves existing bandwidth_requested_at on already_active trigger", async () => {
+    const parsed = TriggerResponseSchema.parse({
+      success: true,
+      queued: 0,
+      already_active: true,
+      status: "queued",
+    });
+    expect(parsed.requested_at).toBeNull();
+
+    const originalRequestedAt = 1_700_000_123_000;
+    mocks.getPaths.mockResolvedValueOnce({
+      can_trigger: true,
+      bandwidth_interval_hours: 24,
+      bandwidth_duration_seconds: 15,
+      schedule: null,
+      paths: [
+        {
+          ...basePath,
+          bandwidth_status: "ok",
+          bandwidth_requested_at: originalRequestedAt,
+        },
+      ],
+    });
+    await mountCards();
+
+    // Hold post-trigger refetch open so we inspect the exact optimistic setQueryData cache write
+    let resolveRefetch!: (val: unknown) => void;
+    mocks.getPaths.mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          resolveRefetch = r;
+        }),
+    );
+    mocks.trigger.mockResolvedValueOnce(parsed);
+
+    await act(async () => {
+      await context.trigger("https://a.test", "a", "ipv4");
+    });
+
+    const cached = client.getQueryData<FamilySite[]>(["family-paths", true]);
+    expect(cached?.[0]?.paths[0]?.bandwidth_requested_at).toBe(originalRequestedAt);
+    expect(cached?.[0]?.paths[0]?.bandwidth_status).toBe("queued");
+
+    await act(async () => {
+      resolveRefetch({
+        can_trigger: true,
+        bandwidth_interval_hours: 24,
+        bandwidth_duration_seconds: 15,
+        schedule: null,
+        paths: [
+          {
+            ...basePath,
+            bandwidth_status: "queued",
+            bandwidth_requested_at: originalRequestedAt,
+          },
+        ],
+      });
+    });
+    await flush();
   });
 });

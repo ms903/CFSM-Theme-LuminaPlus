@@ -227,23 +227,39 @@ export function FamilyPathProvider({ children }: { children: ReactNode }) {
           setNotice(actionKey, ft("family.alreadyActive"));
         }
 
-        const nextStatus = result.status === "testing" ? "testing" : "queued";
         client.setQueryData<FamilySite[]>(key, (current) =>
           current?.map((site) =>
             site.base !== base
               ? site
               : {
                   ...site,
-                  paths: site.paths.map((path) =>
-                    (!id || path.server_id === id) && (!family || path.family === family)
-                      ? {
-                          ...path,
-                          bandwidth_status:
-                            path.bandwidth_status === "testing" ? "testing" : nextStatus,
-                          bandwidth_requested_at: result.requested_at || path.bandwidth_requested_at,
-                        }
-                      : path,
-                  ),
+                  paths: site.paths.map((path) => {
+                    if ((id && path.server_id !== id) || (family && path.family !== family)) {
+                      return path;
+                    }
+                    if (alreadyRunning) {
+                      const syncedStatus =
+                        result.status === "testing" || result.status === "queued"
+                          ? result.status
+                          : path.bandwidth_status;
+                      return {
+                        ...path,
+                        bandwidth_status:
+                          path.bandwidth_status === "testing" ? "testing" : syncedStatus,
+                        bandwidth_requested_at: path.bandwidth_requested_at,
+                      };
+                    }
+                    const nextStatus = result.status === "testing" ? "testing" : "queued";
+                    return {
+                      ...path,
+                      bandwidth_status:
+                        path.bandwidth_status === "testing" ? "testing" : nextStatus,
+                      bandwidth_requested_at:
+                        result.requested_at != null
+                          ? result.requested_at
+                          : path.bandwidth_requested_at,
+                    };
+                  }),
                 },
           ),
         );

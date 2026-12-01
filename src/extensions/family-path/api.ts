@@ -162,7 +162,9 @@ export const TriggerResponseSchema = z.looseObject({
   queued: nonNegativeInt,
   requested_at: z.pipe(
     z.nullish(z.number()),
-    z.transform((value) => (typeof value === "number" && value > 0 ? value : Date.now())),
+    z.transform((value) =>
+      typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null,
+    ),
   ),
   already_active: z.nullish(z.boolean()),
   status: z.nullish(z.string()),
@@ -310,10 +312,11 @@ export function probeProtocolLabel(protocol: string | null | undefined): "UDP Ec
 export const ICMP_FRESHNESS_MAX_SKEW_MS = 15 * 60_000;
 
 export function isIcmpComparisonFresh(
-  path: Pick<FamilyPath, "latency_at" | "icmp_at"> | undefined,
+  path: Pick<FamilyPath, "probe_protocol" | "latency_at" | "icmp_at"> | undefined,
   now = Date.now(),
 ): boolean {
-  if (!path || !(path.icmp_at > 0) || !(path.latency_at > 0)) return false;
+  if (!path || path.probe_protocol !== "udp-echo") return false;
+  if (!(path.icmp_at > 0) || !(path.latency_at > 0)) return false;
   if (now - path.icmp_at > ICMP_FRESHNESS_MAX_SKEW_MS) return false;
   if (now - path.latency_at > ICMP_FRESHNESS_MAX_SKEW_MS) return false;
   if (Math.abs(path.latency_at - path.icmp_at) > ICMP_FRESHNESS_MAX_SKEW_MS) return false;
@@ -322,11 +325,15 @@ export function isIcmpComparisonFresh(
 
 export function icmpDivergenceMs(
   path:
-    | Pick<FamilyPath, "rtt_median_ms" | "icmp_rtt_median_ms" | "latency_at" | "icmp_at">
+    | Pick<
+        FamilyPath,
+        "probe_protocol" | "rtt_median_ms" | "icmp_rtt_median_ms" | "latency_at" | "icmp_at"
+      >
     | undefined,
   now = Date.now(),
 ): number | null {
-  if (!path || path.rtt_median_ms == null || path.icmp_rtt_median_ms == null) return null;
+  if (!path || path.probe_protocol !== "udp-echo") return null;
+  if (path.rtt_median_ms == null || path.icmp_rtt_median_ms == null) return null;
   if (!Number.isFinite(path.rtt_median_ms) || !Number.isFinite(path.icmp_rtt_median_ms)) return null;
   if (!isIcmpComparisonFresh(path, now)) return null;
   return path.rtt_median_ms - path.icmp_rtt_median_ms;
