@@ -1,4 +1,4 @@
-import { FamilyPathSummary } from "@/components/family-path/FamilyPathSummary";
+import { FamilyPathSummary } from "@/extensions/family-path/FamilyPathSummary";
 import { t } from "@/i18n";
 import { memo, useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -10,8 +10,6 @@ import {
   Globe,
   ArrowDown,
   ArrowUp,
-  Clock3,
-  Unplug,
   Calendar,
   RefreshCw,
   CircleDollarSign,
@@ -41,6 +39,7 @@ import {
 } from "./nodeCardShared";
 import { IpStackBadges } from "./IpStackBadges";
 import { HealthBucketTooltip } from "./HealthBucketTooltip";
+import { SingleLineName } from "./PingLineSwitcher";
 import { MultiPingStatus } from "./MultiPingStatus";
 import { formatHealthBucketTooltip } from "./pingBucketText";
 import { clsx } from "clsx";
@@ -164,6 +163,7 @@ export const NodeCard = memo(function NodeCard({
             />
           ) : (
             <NodeHealthSection
+              uuid={uuid}
               ping={ping}
               pingBuckets={pingBuckets}
               redrawKey={redrawKey}
@@ -412,6 +412,7 @@ const NodeTrafficQuota = memo(function NodeTrafficQuota({
 // ~60s 才刷新一次 —— 所以 latency/loss 柱子这棵子树能跳过每个 tick 的工作。
 // hover 状态收在本段内(两图互斥),悬停时不再重渲整张卡。
 const NodeHealthSection = memo(function NodeHealthSection({
+  uuid,
   ping,
   pingBuckets,
   redrawKey,
@@ -422,6 +423,7 @@ const NodeHealthSection = memo(function NodeHealthSection({
   latencyColor,
   lossColor,
 }: {
+  uuid: string;
   ping: PingOverviewItem;
   pingBuckets: PingOverviewBucket[];
   redrawKey: string;
@@ -463,8 +465,9 @@ const NodeHealthSection = memo(function NodeHealthSection({
       <div className="server-health-block">
         <div className="server-health-head">
           <div className="server-health-label">
-            <Clock3 size={13} strokeWidth={2} />
-            <span>{t("card.latency")}</span>
+            {/* 只显示线路名，「延迟」「丢包」两个字和图标都不要（站长 2026-10-21），文字给读屏留着。 */}
+            <span className="sr-only">{t("card.latency")}</span>
+            <SingleLineName uuid={uuid} separator={false} />
           </div>
           <span
             className="server-health-value tabular"
@@ -507,8 +510,7 @@ const NodeHealthSection = memo(function NodeHealthSection({
       <div className="server-health-block">
         <div className="server-health-head">
           <div className="server-health-label">
-            <Unplug size={13} strokeWidth={2} />
-            <span>{t("card.lossRate")}</span>
+            <span className="sr-only">{t("card.lossRate")}</span>
           </div>
           <span
             className="server-health-value tabular"

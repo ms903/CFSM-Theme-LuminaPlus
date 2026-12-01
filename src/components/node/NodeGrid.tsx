@@ -1,9 +1,10 @@
 import { t } from "@/i18n";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { CircleDollarSign } from "lucide-react";
 import { useAuth } from "@/hooks/useAuth";
+import { useDragReorder } from "@/hooks/useDragReorder";
 import {
   useAllNodeMeta,
   useHomeNodeSummaries,
@@ -284,17 +285,96 @@ function HomeOverviewCards({
   );
 }
 
+/**
+ * 分组栏伸展开时的样式：占满整行、宽度按内容，右边给排序按钮（同一行、钉在最后一列右侧）留出它自己的宽度和一道间距。
+ * 不按「伸到倒数第二列」算：排序按钮只有几十像素宽，却占着一整列，两列时右边会空出一大块。
+ */
+function groupTabsSpanStyle(reservePx: number): CSSProperties {
+  return {
+    gridColumn: "1 / -1",
+    gridRow: "1",
+    justifySelf: "start",
+    width: "max-content",
+    maxWidth: reservePx > 0 ? `calc(100% - ${Math.ceil(reservePx)}px)` : "100%",
+  };
+}
+
 function GroupTabs({
   groups,
   selectedGroup,
   onSelectGroup,
+  onReorder,
+  hasSort,
 }: {
   groups: string[];
   selectedGroup: string;
   onSelectGroup: (group: string) => void;
+  onReorder: (groups: string[]) => void;
+  hasSort: boolean;
 }) {
+  // 和地区栏一样可以直接拖动排序（「全部」固定在最前，不参与）。
+  const { containerRef, order, draggingCode, itemRef, itemHandlers, shouldIgnoreClick } =
+    useDragReorder({ codes: groups, onReorder, axis: "x" });
+  const [spanStyle, setSpanStyle] = useState<CSSProperties | undefined>(undefined);
+
+  // 分组栏平时占一张卡的宽度、和第一张卡左右对齐；分组多到这一格放不下时，往右伸到排序按钮前为止
+  // （issue #10：原来只能在一格里横向滚动，右边空着）。伸到头还放不下就照旧横向滚动，不换行（站长定）。
+  // 手机上控件栏不是网格（≤ 768px 是 flex），保持横向滑动。
+  useLayoutEffect(() => {
+    const bar = containerRef.current;
+    const grid = bar?.parentElement;
+    if (!bar || !grid) return;
+    const measure = () => {
+      const gridStyle = getComputedStyle(grid);
+      const columns =
+        gridStyle.display === "grid"
+          ? gridStyle.gridTemplateColumns.split(" ").map(Number.parseFloat).filter(Number.isFinite)
+          : [];
+      if (columns.length < 2) {
+        delete grid.dataset.groupsSpan;
+        setSpanStyle(undefined);
+        return;
+      }
+      // 不受当前是否伸展影响地量出「把分组全部摆开要多宽」：临时按内容定宽量一下再还原（同一帧内，不会闪）。
+      // 伸展时行内带着 max-width: 100%，量的时候也要去掉，不然量到的是被它截过的宽度、来回判断（实测会在两态间跳）。
+      const { width: previousWidth, maxWidth: previousMaxWidth } = bar.style;
+      bar.style.width = "max-content";
+      bar.style.maxWidth = "none";
+      const needed = bar.getBoundingClientRect().width;
+      bar.style.width = previousWidth;
+      bar.style.maxWidth = previousMaxWidth;
+      const fits = needed <= columns[0]! + 0.5;
+      // 伸展时排序按钮要和分组栏同一行（见 home.css 的 data-groups-span），它原本靠自动排位落在第一行。
+      if (fits) delete grid.dataset.groupsSpan;
+      else grid.dataset.groupsSpan = "true";
+      const sort = hasSort ? grid.querySelector<HTMLElement>(".home-sort") : null;
+      const reserve = sort
+        ? sort.getBoundingClientRect().width + (Number.parseFloat(gridStyle.columnGap) || 0)
+        : 0;
+      setSpanStyle((current) => {
+        if (fits) return undefined;
+        const next = groupTabsSpanStyle(reserve);
+        return current?.maxWidth === next.maxWidth ? current : next;
+      });
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(grid);
+    return () => {
+      observer.disconnect();
+      delete grid.dataset.groupsSpan;
+    };
+  }, [containerRef, groups, hasSort]);
+
   return (
-    <div className="home-group-tabs" role="group" aria-label={t("home.groupsLabel")}>
+    <div
+      ref={containerRef}
+      className="home-group-tabs"
+      role="group"
+      aria-label={t("home.groupsLabel")}
+      style={spanStyle}
+      data-reordering={draggingCode ? "true" : undefined}
+    >
       <button
         type="button"
         aria-pressed={selectedGroup === HOME_ALL_GROUP}
@@ -303,13 +383,20 @@ function GroupTabs({
       >
         {t("common.all")}
       </button>
-      {groups.map((group) => (
+      {order.map((group) => (
         <button
           key={group}
+          ref={itemRef(group)}
           type="button"
+          className="home-group-tab-draggable"
           aria-pressed={selectedGroup === group}
           data-active={selectedGroup === group ? "true" : "false"}
-          onClick={() => onSelectGroup(group)}
+          data-dragging={draggingCode === group ? "true" : undefined}
+          {...itemHandlers(group)}
+          onClick={() => {
+            if (shouldIgnoreClick()) return;
+            onSelectGroup(group);
+          }}
           title={group}
         >
           {group}
@@ -476,6 +563,18 @@ export function NodeGrid() {
         themeSettings.isReady ? themeSettings.homeGroupOrder : [],
       ),
     [visibleNodes, themeSettings.homeGroupOrder, themeSettings.isReady],
+  );
+  // 分组栏上拖完的顺序直接写本机设置，和地区栏同一条路（访客只影响自己，登录站长自动同步到后端）。
+  // 存过、但现在没有节点的分组也留着原位置（mergeHomeRegionOrder 只是按「显示的那几个」回填，分组同样适用）。
+  const handleGroupReorder = useCallback(
+    (visibleAfter: string[]) => {
+      const previous = themeSettings.isReady ? themeSettings.homeGroupOrder : [];
+      saveLocalThemeSettings({
+        ...getLocalThemeSettings(),
+        homeGroupOrder: mergeHomeRegionOrder(previous, groupOptions, visibleAfter),
+      });
+    },
+    [groupOptions, themeSettings.homeGroupOrder, themeSettings.isReady],
   );
   // 站长设的默认分组只在首屏套一次：后面访客自己点了哪组就是哪组，配置回流不该把人拽回去。
   // 后端没有这个分组（改名 / 删了）时留在「全部」。
@@ -704,6 +803,8 @@ export function NodeGrid() {
               groups={groupOptions}
               selectedGroup={selectedGroup}
               onSelectGroup={setSelectedGroup}
+              onReorder={handleGroupReorder}
+              hasSort={showHomeSort}
             />
           )}
           {showHomeSort && <HomeSortControl state={sort} />}

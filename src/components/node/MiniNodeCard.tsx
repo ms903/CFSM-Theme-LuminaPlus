@@ -1,4 +1,4 @@
-import { FamilyPathSummary } from "@/components/family-path/FamilyPathSummary";
+import { FamilyPathSummary } from "@/extensions/family-path/FamilyPathSummary";
 import { t } from "@/i18n";
 import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Link } from "react-router-dom";
@@ -6,18 +6,17 @@ import {
   ArrowDown,
   ArrowUp,
   CircleDollarSign,
-  Clock3,
   Cpu,
   Gauge,
   HardDrive,
   MemoryStick,
-  Unplug,
 } from "lucide-react";
 import { clsx } from "clsx";
 import { Flag } from "@/components/ui/Flag";
 import { OsLogo } from "@/components/ui/OsLogo";
 import { IpStackBadges } from "./IpStackBadges";
 import { HealthBucketTooltip } from "./HealthBucketTooltip";
+import { SingleLineName } from "./PingLineSwitcher";
 import { MetricDetailTip, useMetricDetailTip } from "./MetricDetailTip";
 import { resolveTouchBucketIndex, TOUCH_BUCKET_HOLD_MS } from "./touchBucketPick";
 import { useNodeCardModel } from "@/hooks/useNodeCardModel";
@@ -364,6 +363,7 @@ function MiniHealthBars({
 
 // 延迟/丢包必显；mini 使用内联 SVG，避免每张卡创建 Canvas 与观察器。
 const MiniHealth = memo(function MiniHealth({
+  uuid,
   ping,
   pingBuckets,
   latencyColor,
@@ -372,6 +372,7 @@ const MiniHealth = memo(function MiniHealth({
   pingLoading,
   pingError,
 }: {
+  uuid: string;
   ping: PingOverviewItem;
   pingBuckets: PingOverviewBucket[];
   latencyColor: string;
@@ -398,8 +399,9 @@ const MiniHealth = memo(function MiniHealth({
       <div className="mini-node-health-item">
         <div className="mini-node-health-head">
           <span className="mini-node-health-label">
-            <Clock3 size={12} strokeWidth={2} />
-            {t("card.latency")}
+            {/* 只显示线路名，「延迟」「丢包」两个字和图标都不要（站长 2026-10-21），文字给读屏留着。 */}
+            <span className="sr-only">{t("card.latency")}</span>
+            <SingleLineName uuid={uuid} separator={false} />
           </span>
           <strong className="mini-node-health-value tabular" style={{ color: latencyColor }}>
             {ping.lastValue != null ? (
@@ -417,8 +419,7 @@ const MiniHealth = memo(function MiniHealth({
       <div className="mini-node-health-item">
         <div className="mini-node-health-head">
           <span className="mini-node-health-label">
-            <Unplug size={12} strokeWidth={2} />
-            {t("card.loss")}
+            <span className="sr-only">{t("card.loss")}</span>
           </span>
           <strong className="mini-node-health-value tabular" style={{ color: lossColor }}>
             {ping.loss != null ? (
@@ -478,6 +479,7 @@ export const MiniNodeCard = memo(function MiniNodeCard({
       <MiniVitals node={node} loadFraction={loadFraction} />
       <MiniFlow node={node} upRate={upRate} downRate={downRate} />
       <MiniHealth
+        uuid={uuid}
         ping={ping}
         pingBuckets={pingBuckets}
         latencyColor={latencyColor}

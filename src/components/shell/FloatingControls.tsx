@@ -1,4 +1,4 @@
-import { FamilyPathMenu } from "@/components/family-path/FamilyPathMenu";
+import { FamilyPathMenu } from "@/extensions/family-path/FamilyPathMenu";
 import { t, type MessageKey } from "@/i18n";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { AlertTriangle, ChevronLeft, ChevronRight, Grid3x3, LayoutGrid, List, Monitor, Palette, Rows3, Settings, SlidersHorizontal, Sun, Moon } from "lucide-react";

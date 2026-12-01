@@ -27,6 +27,57 @@ export function chartAlpha(color: string, alpha: number): string {
   return rgb ? `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})` : color;
 }
 
+/**
+ * 刻度要几位小数：能把每个刻度值原样写出来的最少位数（最多 3 位）。原来按纵轴跨度粗分档，
+ * 负载只有 0.01~0.02 时两条刻度都写成「0.0」（站长 2026-10-15 截图）。
+ */
+export function axisDecimals(splits: number[]): number {
+  for (let decimals = 0; decimals < 3; decimals += 1) {
+    const factor = 10 ** decimals;
+    if (splits.every((value) => Math.abs(Math.round(value * factor) / factor - value) < 1e-9)) {
+      return decimals;
+    }
+  }
+  return 3;
+}
+
+/** 1 / 2 / 2.5 / 5 × 10ⁿ 里不超过 limit 的最大值；整数轴跳过非整数（最小 1）。 */
+function niceStepAtMost(limit: number, integer: boolean): number {
+  if (!(limit > 0)) return integer ? 1 : 0;
+  const base = 10 ** Math.floor(Math.log10(limit));
+  for (const mult of [5, 2.5, 2, 1]) {
+    const step = mult * base;
+    if (step <= limit * (1 + 1e-9) && (!integer || Number.isInteger(step))) return step;
+  }
+  return integer ? 1 : base;
+}
+
+/** 刻度值按什么单位取整：普通十进制、网速（按比特显示的十进制）、字节速率（1024 进制）。 */
+export type AxisTickUnit = "decimal" | "bits" | "binary";
+
+/**
+ * 从 0 起的纵轴刻度，0 以上至少两档（站长 2026-10-19：网络、连接数图上只有一个刻度，看不出量级）。
+ * 步长取不超过 max / 2 的「好看」数，所以 0 以上总有 2~4 档；网速按比特、磁盘 IO 按 1024 取整，
+ * 刻度文字才会是 10 Mbps、25 KB/s 这样的整数。
+ */
+export function zeroBasedTicks(
+  max: number,
+  { integer = false, unit = "decimal" }: { integer?: boolean; unit?: AxisTickUnit } = {},
+): number[] {
+  if (!(max > 0) || !Number.isFinite(max)) return [0];
+  let scale = 1;
+  if (unit === "bits") scale = 8;
+  if (unit === "binary") scale = 1 / 1024 ** Math.max(0, Math.floor(Math.log(max) / Math.log(1024)));
+  const top = max * scale;
+  const step = niceStepAtMost(top / 2, integer);
+  if (!(step > 0)) return [0];
+  const ticks: number[] = [];
+  for (let index = 0; index * step <= top * (1 + 1e-9); index += 1) {
+    ticks.push((index * step) / scale);
+  }
+  return ticks;
+}
+
 // 备用定性色板（仅缺少总数时用）；正常走下面的 OKLCH 生成。
 const CHART_SERIES_COLORS = [
   "#4878d0", // 蓝
@@ -250,15 +301,23 @@ function getChartTooltipPosition({
  * 横向拖动才归我们；接管期间 `preventDefault` 防止浏览器再把它当成滚动。
  *
  * 抬手不清游标：手指一离开就把数值收走，等于没法读。停在原处直到下一次触摸。
+ *
+ * 第三个参数让这次移动照常广播给同一个 sync key 的图（详情页八张图联动）。原来不广播，
+ * 手机上拖一张别的不动，各图停在各自上次碰过的时刻（站长 2026-11-07 截图：内存 10:57、网络 10:51）。
  */
 function bindTouchCursor(u: uPlot): () => void {
   const over = u.over;
   const apply = (touch: Touch) => {
     const rect = over.getBoundingClientRect();
-    u.setCursor({
-      left: clamp(touch.clientX - rect.left, 0, rect.width),
-      top: clamp(touch.clientY - rect.top, 0, rect.height),
-    });
+    // uPlot 的类型只声明了前两个参数，第三个 `_pub` 运行时存在（1.6.32 `self.setCursor = (opts, _fire, _pub)`）。
+    (u.setCursor as (opts: { left: number; top: number }, fire?: boolean, pub?: boolean) => void)(
+      {
+        left: clamp(touch.clientX - rect.left, 0, rect.width),
+        top: clamp(touch.clientY - rect.top, 0, rect.height),
+      },
+      true,
+      true,
+    );
   };
   const onStart = (event: TouchEvent) => {
     const touch = event.touches[0];

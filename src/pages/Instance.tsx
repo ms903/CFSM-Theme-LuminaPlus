@@ -1,4 +1,4 @@
-import { FamilyPathPanel } from "@/components/family-path/FamilyPathPanel";
+import { FamilyPathPanel } from "@/extensions/family-path/FamilyPathPanel";
 import { t } from "@/i18n";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useParams, useSearchParams, Link } from "react-router-dom";

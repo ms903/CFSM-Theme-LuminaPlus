@@ -14,16 +14,21 @@ import { Check, RotateCcw } from "lucide-react";
 import {
   useAvailablePingTaskIds,
   useNodePingLineOverrides,
+  useSelectedTaskId,
+  useSiteSelectedTaskId,
 } from "@/hooks/usePingOverview";
 import { useCarrierNames } from "@/hooks/usePublicConfig";
 import { useThemeSettings } from "@/hooks/useThemeSettings";
 import { CARRIER_TASKS, carrierTaskName } from "@/services/cfsm/mappers";
 import { setPingLineOverrides } from "@/services/pingLineOverrideStore";
 import {
-  EMPTY_PING_LINE_OVERRIDES,
   nodePingLineOverrides,
   resolveNodePingLineTaskIds,
+  singleLineOverride,
   switchPingLine,
+  withoutMultiLineOverrides,
+  withSingleLineOverride,
+  type PingLineOverrides,
 } from "@/utils/pingLineOverrides";
 
 /** 浮层和线路名之间的空隙，与实例切换器 / 排序浮层的 `calc(100% + 6px)` 一致。 */
@@ -31,8 +36,11 @@ const PANEL_GAP_PX = 6;
 /** 浮层离视口边缘至少留这么多：手机上贴边的卡片不能把菜单挤出屏幕。 */
 const VIEWPORT_MARGIN_PX = 8;
 
+/** 多线路的第几行，或单线路那一行（单线路模式的大卡 / 小卡、迷你卡、列表）。 */
+export type PingLineSlot = number | "single";
+
 /**
- * 多线路卡片上的线路名：点开给这台节点的这一行换一条线路。
+ * 卡片上的线路名：点开给这台节点的这一行换一条线路。
  *
  * 换的先存本机、逐节点逐行记（`pingLineOverrideStore`）；登录站长到设置页点「保存到后端」才会并进
  * 站点配置（`homepagePingLineOverrides`）、对所有访客生效。换线路本身不发任何请求 ——
@@ -43,10 +51,12 @@ export function PingLineSwitcher({
   uuid,
   slot,
   taskName,
+  className = "multi-ping-name multi-ping-name-trigger",
 }: {
   uuid: string;
-  slot: number;
+  slot: PingLineSlot;
   taskName: string;
+  className?: string;
 }) {
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -61,13 +71,18 @@ export function PingLineSwitcher({
       <button
         ref={triggerRef}
         type="button"
-        className="multi-ping-name multi-ping-name-trigger"
+        className={className}
         aria-haspopup="true"
         aria-expanded={open}
         aria-controls={open ? panelId : undefined}
         aria-label={t("switcher.rowLabel", { task: taskName })}
         title={t("switcher.title")}
-        onClick={() => setOpen((value) => !value)}
+        onClick={(event) => {
+          // 列表视图整行是 <Link>、迷你卡也可点进详情页：点线路名只开菜单，不跳页面。
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen((value) => !value);
+        }}
         onKeyDown={(event) => {
           if (event.key !== "ArrowDown") return;
           event.preventDefault();
@@ -89,6 +104,37 @@ export function PingLineSwitcher({
   );
 }
 
+/**
+ * 单线路时跟在「延迟」后面的线路名，点开同样能换线路（站长 2026-10-21，issue #9：关掉三网详情后
+ * 只剩一条线路，看不出这个延迟是哪条线路的）。单线路模式的大卡 / 小卡、以及一直只画一条的迷你卡、列表都用它。
+ */
+export function SingleLineName({
+  uuid,
+  separator = true,
+}: {
+  uuid: string;
+  /** 前面紧跟着别的字（列表里的「33 ms」）时用「·」隔开；卡片上前面只有图标，不要。 */
+  separator?: boolean;
+}) {
+  const taskId = useSelectedTaskId(uuid);
+  const carrierNames = useCarrierNames();
+  return (
+    <span className="single-ping-line">
+      {separator && (
+        <span className="single-ping-sep" aria-hidden>
+          ·
+        </span>
+      )}
+      <PingLineSwitcher
+        uuid={uuid}
+        slot="single"
+        taskName={carrierTaskName(taskId, carrierNames)}
+        className="multi-ping-name-trigger single-ping-name"
+      />
+    </span>
+  );
+}
+
 function PingLineMenu({
   id,
   uuid,
@@ -98,7 +144,7 @@ function PingLineMenu({
 }: {
   id: string;
   uuid: string;
-  slot: number;
+  slot: PingLineSlot;
   triggerRef: RefObject<HTMLButtonElement | null>;
   onClose: (restoreFocus: boolean) => void;
 }) {
@@ -107,20 +153,30 @@ function PingLineMenu({
   const overrides = useNodePingLineOverrides(uuid);
   const available = useAvailablePingTaskIds(uuid);
   const carrierNames = useCarrierNames();
+  const singleDefault = useSiteSelectedTaskId(uuid);
+  const single = slot === "single";
   // 这台节点的「默认」= 站点线路表 + 站长存到后端的逐节点换线；本机换的行相对它记，「恢复默认」也回到它。
-  const nodeDefault = resolveNodePingLineTaskIds(
-    homepageMultiPingTaskIds,
-    nodePingLineOverrides(homepagePingLineOverrides, uuid),
-  );
-  const displayed = resolveNodePingLineTaskIds(nodeDefault, overrides);
-  const currentTaskId = displayed[slot];
+  // 单线路时只有一行：默认是「逐节点指定 / 默认线路」（站长换过的优先），见 useSiteSelectedTaskId。
+  const nodeDefault = single
+    ? [singleDefault]
+    : resolveNodePingLineTaskIds(
+        homepageMultiPingTaskIds,
+        nodePingLineOverrides(homepagePingLineOverrides, uuid),
+      );
+  const localSingle = singleLineOverride(overrides);
+  const displayed = single
+    ? [localSingle ?? singleDefault]
+    : resolveNodePingLineTaskIds(nodeDefault, overrides);
+  const currentTaskId = displayed[single ? 0 : slot];
   // 有数据的线路才列（后端对没配探测目标的槽位下发 false，换过去只会是一行「无样本」）；
   // 正在显示的几条哪怕暂时没数据也列上，否则找不到当前选中项，也没法把它换回来。
   const options = CARRIER_TASKS.filter(
     (task) => available.includes(task.id) || displayed.includes(task.id),
   ).map((task) => task.id);
   // 没有生效的本机覆盖时 resolve 原样返回默认那份数组，引用不同就说明本机换过。
-  const customized = displayed !== nodeDefault;
+  const customized = single
+    ? localSingle != null && localSingle !== singleDefault
+    : displayed !== nodeDefault;
 
   useLayoutEffect(() => {
     const trigger = triggerRef.current;
@@ -179,12 +235,19 @@ function PingLineMenu({
   }, [onClose, triggerRef]);
 
   const select = (taskId: number) => {
-    setPingLineOverrides(uuid, switchPingLine(nodeDefault, overrides, slot, taskId));
+    const next: PingLineOverrides = single
+      ? withSingleLineOverride(overrides, taskId === singleDefault ? null : taskId)
+      : switchPingLine(nodeDefault, overrides, slot, taskId);
+    setPingLineOverrides(uuid, next);
     onClose(true);
   };
 
+  // 只恢复这一种：单线路菜单不动多线路的行，反过来也一样。
   const reset = () => {
-    setPingLineOverrides(uuid, EMPTY_PING_LINE_OVERRIDES);
+    setPingLineOverrides(
+      uuid,
+      single ? withSingleLineOverride(overrides, null) : withoutMultiLineOverrides(overrides),
+    );
     onClose(true);
   };
 

@@ -19,7 +19,9 @@ import { InstancePanel, InstanceChartLoading } from "./InstancePanel";
 import {
   buildChartTooltipHooks,
   SPARSE_SERIES_POINTS,
+  axisDecimals,
   chartAlpha,
+  zeroBasedTicks,
   createTimeAxisFormatter,
   formatChartCoverageTime,
   getAxisColors,
@@ -133,6 +135,9 @@ const LOAD_INTERPOLATE_KEYS = [
   "ram",
   "swap",
   "disk",
+  "ramBytes",
+  "swapBytes",
+  "diskBytes",
   "diskRead",
   "diskWrite",
   "netIn",
@@ -150,6 +155,16 @@ interface ChartPoint {
   [key: string]: number | null;
 }
 
+/**
+ * 百分比图的悬停气泡里同时写用量（issue #11：只看百分比不知道是几 GB）。
+ * 用量按每个点自己那一刻的字节数存一份，不拿当前总量去乘：磁盘扩过容的话前后总量不一样。
+ */
+const BYTE_DETAIL_KEYS: Readonly<Record<string, string>> = {
+  ram: "ramBytes",
+  swap: "swapBytes",
+  disk: "diskBytes",
+};
+
 function metricData(points: ChartPoint[], keys: string[]): uPlot.AlignedData {
   const times = points.map((point) => point.time);
   return [times, ...keys.map((key) => points.map((point) => point[key] ?? null))] as uPlot.AlignedData;
@@ -165,6 +180,9 @@ const DOWNSAMPLE_KEYS = [
   "ram",
   "swap",
   "disk",
+  "ramBytes",
+  "swapBytes",
+  "diskBytes",
   "diskRead",
   "diskWrite",
   "netIn",
@@ -207,6 +225,9 @@ function pointFromNode(node: NodeMetrics): ChartPoint {
     ram: node.ramTotal > 0 ? (node.ramUsed / node.ramTotal) * 100 : null,
     swap: node.swapTotal > 0 ? (node.swapUsed / node.swapTotal) * 100 : null,
     disk: node.diskTotal > 0 ? (node.diskUsed / node.diskTotal) * 100 : null,
+    ramBytes: node.ramTotal > 0 ? node.ramUsed : null,
+    swapBytes: node.swapTotal > 0 ? node.swapUsed : null,
+    diskBytes: node.diskTotal > 0 ? node.diskUsed : null,
     diskRead: node.diskIo?.read_bps ?? null,
     diskWrite: node.diskIo?.write_bps ?? null,
     netIn: node.netDown,
@@ -220,21 +241,22 @@ function pointFromNode(node: NodeMetrics): ChartPoint {
   };
 }
 
-function formatTooltipValue(key: string, value: number | null | undefined, unit: string) {
+function formatTooltipValue(
+  key: string,
+  value: number | null | undefined,
+  unit: string,
+  bytes?: number | null,
+) {
   if (value == null || !Number.isFinite(value)) return "—";
+  if (unit === "%" && bytes != null && Number.isFinite(bytes)) {
+    return `${formatBytes(bytes)} · ${value.toFixed(2)}%`;
+  }
   if (key === "netIn" || key === "netOut") return formatTrafficRateLabel(value);
   // 磁盘 IO 按字节算(MB/s)，网络按比特算(Mbps)——各自领域的习惯单位。
   if (key === "diskRead" || key === "diskWrite") return formatByteRateLabel(value);
   if (unit === "%") return `${value.toFixed(2)}%`;
   if (key === "process" || key === "connections" || key === "udp") return `${Math.round(value)}`;
   return value.toFixed(2);
-}
-
-function formatPercentAxisValue(value: number, min: number, max: number) {
-  const span = Math.abs(max - min);
-  if (span < 0.5) return `${value.toFixed(2)}%`;
-  if (span < 5) return `${value.toFixed(1)}%`;
-  return `${Math.round(value)}%`;
 }
 
 function formatNetworkAxisValue(value: number) {
@@ -245,12 +267,6 @@ function formatNetworkAxisValue(value: number) {
 function formatByteRateAxisValue(value: number) {
   if (!Number.isFinite(value) || value <= 0) return "";
   return formatByteRateLabel(value);
-}
-
-function formatCountAxisValue(value: number, min: number, max: number) {
-  const span = Math.abs(max - min);
-  if (span < 10) return value.toFixed(1);
-  return `${Math.round(value)}`;
 }
 
 /**
@@ -268,6 +284,18 @@ const SPLINE_PATHS = uPlot.paths.spline?.();
  * （站长 2026-10-14 要求对齐）。别再按图单独给宽度。
  */
 const LOAD_Y_AXIS_SIZE = 78;
+
+type LoadAxisKind = "percent" | "network" | "byteRate" | "count" | "integer";
+
+/** 纵轴范围：下限固定 0，上限取数据最大值留一点余量并取整；全是 0 或没数据时给 0~1。百分比不超过 100。 */
+function zeroBasedYRange(max: number | null, axisKind: LoadAxisKind): uPlot.Range.MinMax {
+  const top = max != null && Number.isFinite(max) && max > 0 ? max : 1;
+  const padded = uPlot.rangeNum(0, top, 0.1, true)[1] ?? top;
+  if (axisKind === "percent" && top <= 100) return [0, Math.min(padded, 100)];
+  // 整数轴至少到 2，0 以上才放得下 1、2 两档。
+  if (axisKind === "integer") return [0, Math.max(padded, 2)];
+  return [0, padded];
+}
 
 // 不含尺寸的配置。width/height 由调用方在另一个 memo 里加上，resize 时只改这两个 key，
 // uplot-react 就会调 setSize() 而不是重建整个 chart。(用普通函数而非 hook——它不调任何
@@ -290,7 +318,7 @@ function buildBaseOptions({
   resolvedAppearance: "light" | "dark";
   rangeHours: number;
   spanGaps?: boolean;
-  axisKind: "percent" | "network" | "byteRate" | "count";
+  axisKind: LoadAxisKind;
   /**
    * 历史档钉住的横轴区间，传取值函数而不是区间本身：实时样本每接上一个，区间右端就往后推一次，
    * 区间要是进了 options，uplot-react 比出 options 变了就把整张图销毁重建（每一两秒六张图全部重画）。
@@ -309,7 +337,7 @@ function buildBaseOptions({
       drag: { x: true, y: false },
       // 六张图按时间联动游标（站长 2026-10-14 要的）。只同步横轴：纵轴各图单位不同，别的图按鼠标的相对高度放游标。
       // 只广播移动（移出图表时 uPlot 也是发一次坐标为负的移动，别的图跟着收起）；拖选缩放不联动，
-      // 免得在一张图上拖一下六张一起变。触屏的游标走 setCursor、不广播，手机上图是竖排的，联动没意义。
+      // 免得在一张图上拖一下六张一起变。触屏拖动走 setCursor 并同样广播（bindTouchCursor），手机上也联动。
       sync: {
         key: syncKey,
         scales: ["x", null],
@@ -321,7 +349,12 @@ function buildBaseOptions({
       x: getXRange
         ? { time: true, auto: false, range: (_self, min, max) => getXRange() ?? [min, max] }
         : { time: true },
-      y: { auto: true },
+      // 纵轴一律从 0 起（和 Ping 图一样，站长 2026-10-19）：原来按数据上下限自动取，
+      // 负载 0.3~0.6、连接数 10~15 这种小波动会被拉满整个图高，看着像大起大落。
+      y: {
+        auto: true,
+        range: (_self, _min, max) => zeroBasedYRange(max, axisKind),
+      },
     },
     axes: [
       {
@@ -336,15 +369,20 @@ function buildBaseOptions({
         grid: { stroke: grid, width: 1 },
         ticks: { stroke: grid },
         size: LOAD_Y_AXIS_SIZE,
-        values: (self, splits) => {
-          const min = Number(self.scales.y.min ?? 0);
-          const max = Number(self.scales.y.max ?? 0);
+        // 刻度自己算：从 0 起、0 以上至少两档；进程数、连接数只取整数（原来跨度 1 时出「186.5」，站长 2026-10-16 截图）。
+        splits: (_self, _axisIdx, _min, max) =>
+          zeroBasedTicks(max, {
+            integer: axisKind === "integer",
+            unit: axisKind === "network" ? "bits" : axisKind === "byteRate" ? "binary" : "decimal",
+          }),
+        values: (_self, splits) => {
+          const decimals = axisDecimals(splits);
           return splits.map((value) => {
             if (value === 0 && axisKind !== "percent") return "";
             if (axisKind === "network") return formatNetworkAxisValue(value);
             if (axisKind === "byteRate") return formatByteRateAxisValue(value);
-            if (axisKind === "percent") return formatPercentAxisValue(value, min, max);
-            return formatCountAxisValue(value, min, max);
+            if (axisKind === "percent") return `${value.toFixed(decimals)}%`;
+            return value.toFixed(decimals);
           });
         },
       },
@@ -404,7 +442,7 @@ const ChartCard = memo(function ChartCard({
   rangeHours: number;
   unit?: string;
   spanGaps?: boolean;
-  axisKind: "percent" | "network" | "byteRate" | "count";
+  axisKind: LoadAxisKind;
   xRange?: [number, number] | null;
   fillAllSeries?: boolean;
   /** 卡片边框/图标的主色。默认跟随第一条线，指标本身有固定色时用它覆盖。 */
@@ -420,9 +458,21 @@ const ChartCard = memo(function ChartCard({
     time: "",
   });
   const data = useMemo(() => metricData(points, keys), [points, keys]);
+  // 和 data 同一批点、同样的下标：气泡按下标同时取百分比和用量。
+  const byteDetail = useMemo(
+    () =>
+      keys.map((key) => {
+        const byteKey = BYTE_DETAIL_KEYS[key];
+        return byteKey ? points.map((point) => point[byteKey] ?? null) : null;
+      }),
+    [points, keys],
+  );
+  const byteDetailRef = useRef(byteDetail);
   useLayoutEffect(() => {
     dataRef.current = data;
-  }, [data]);
+    byteDetailRef.current = byteDetail;
+  }, [byteDetail, data]);
+  const hasByteDetail = keys.some((key) => BYTE_DETAIL_KEYS[key] != null);
   // 区间放 ref 里，options 只跟「有没有钉区间」走；uplot-react 的 setData 在子组件的 effect 里，
   // 晚于这里的 layout effect，重算横轴时读到的已经是新区间。
   const xRangeRef = useRef(xRange ?? null);
@@ -464,7 +514,7 @@ const ChartCard = memo(function ChartCard({
     const tooltip = buildChartTooltipHooks({
       dataRef,
       rangeHours,
-      estimatedWidth: 176,
+      estimatedWidth: hasByteDetail ? 224 : 176,
       setTooltip,
       buildRows: (idx) =>
         keys.map((key, keyIndex) => ({
@@ -473,6 +523,7 @@ const ChartCard = memo(function ChartCard({
             key,
             dataRef.current[keyIndex + 1]?.[idx] as number | null | undefined,
             unit,
+            byteDetailRef.current[keyIndex]?.[idx],
           ),
           color: colors[keyIndex] ?? colors[0],
         })),
@@ -486,7 +537,7 @@ const ChartCard = memo(function ChartCard({
         setCursor: [tooltip.onSetCursor],
       },
     };
-  }, [colors, keys, baseOptions, rangeHours, unit]);
+  }, [colors, keys, baseOptions, hasByteDetail, rangeHours, unit]);
 
   const chartOptions = useMemo<uPlot.Options>(
     () => ({ ...enhancedOptions, width: w, height: h }) as uPlot.Options,
@@ -577,7 +628,9 @@ export function LoadChart({
   );
 
   useEffect(() => {
-    if (!active || !node) return;
+    // 掉线的节点不再接实时点：快照里那份是最后一次上报，时钟快的节点它还落在将来，
+    // 会让「实时」档只剩一个将来的点（站长 2026-10-26：PQS-tw 关机后详情页显示「覆盖 17:33 - 17:33」）。
+    if (!active || !node || node.online === false) return;
     const now = Date.now();
     const sinceLast = lastSampleAtRef.current > 0 ? now - lastSampleAtRef.current : 0;
     lastSampleAtRef.current = now;
@@ -633,6 +686,9 @@ export function LoadChart({
         ram: totals.ramTotal > 0 ? (record.ram / totals.ramTotal) * 100 : null,
         swap: totals.swapTotal > 0 ? (record.swap / totals.swapTotal) * 100 : null,
         disk: totals.diskTotal > 0 ? (record.disk / totals.diskTotal) * 100 : null,
+        ramBytes: totals.ramTotal > 0 ? record.ram : null,
+        swapBytes: totals.swapTotal > 0 ? record.swap : null,
+        diskBytes: totals.diskTotal > 0 ? record.disk : null,
         diskRead: record.disk_read,
         diskWrite: record.disk_write,
         netIn: record.net_in,
@@ -960,7 +1016,7 @@ export function LoadChart({
           resolvedAppearance={resolvedAppearance}
           rangeHours={hours}
           spanGaps={connectNulls}
-          axisKind="count"
+          axisKind="integer"
           xRange={requestedXRange}
         />
         <ChartCard
@@ -981,7 +1037,7 @@ export function LoadChart({
           resolvedAppearance={resolvedAppearance}
           rangeHours={hours}
           spanGaps={connectNulls}
-          axisKind="count"
+          axisKind="integer"
           xRange={requestedXRange}
         />
       </div>

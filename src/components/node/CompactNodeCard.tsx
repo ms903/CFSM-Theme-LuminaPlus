@@ -1,4 +1,4 @@
-import { FamilyPathSummary } from "@/components/family-path/FamilyPathSummary";
+import { FamilyPathSummary } from "@/extensions/family-path/FamilyPathSummary";
 import { t } from "@/i18n";
 import { memo, useEffect, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
@@ -8,14 +8,12 @@ import {
   ArrowUp,
   Calendar,
   CircleDollarSign,
-  Clock3,
   Cpu,
   Database,
   Gauge,
   HardDrive,
   MemoryStick,
   Network,
-  Unplug,
 } from "lucide-react";
 import { clsx } from "clsx";
 import { Flag } from "@/components/ui/Flag";
@@ -27,6 +25,8 @@ import { formatBytes } from "@/utils/format";
 import { speedRateColor, speedRateColorFromBytes } from "@/utils/metricTone";
 import { supportsFineHover } from "@/utils/mediaQuery";
 import { formatHealthBucketTooltip } from "./pingBucketText";
+import { HealthBucketTooltip } from "./HealthBucketTooltip";
+import { SingleLineName } from "./PingLineSwitcher";
 import { resolveTouchBucketIndex, TOUCH_BUCKET_HOLD_MS } from "./touchBucketPick";
 import { MultiPingStatus } from "./MultiPingStatus";
 import {
@@ -215,10 +215,6 @@ function HealthBars({
   const activeIndex = hoveredIndex ?? selectedIndex;
   const activeBucket = activeIndex == null ? null : bars[activeIndex] ?? null;
   const activeTooltip = activeBucket ? formatHealthBucketTooltip(activeBucket, kind) : null;
-  const activeLeft =
-    activeIndex == null || bars.length === 0
-      ? "50%"
-      : `clamp(42px, ${((activeIndex + 0.5) / bars.length) * 100}%, calc(100% - 42px))`;
 
   const selectIndex = (next: number) => {
     if (bars.length === 0) return;
@@ -251,7 +247,6 @@ function HealthBars({
       ref={containerRef}
       className="compact-node-health-bars"
       data-kind={kind}
-      style={{ "--compact-health-tooltip-x": activeLeft } as CSSProperties}
       tabIndex={0}
       role="group"
       aria-label={t("compact.historyAria", {
@@ -286,11 +281,12 @@ function HealthBars({
         event.preventDefault();
       }}
     >
-      {activeTooltip && (
-        <span className="compact-node-health-tooltip" role="status">
-          {activeTooltip}
-        </span>
-      )}
+      <HealthBucketTooltip
+        text={activeTooltip}
+        index={activeIndex}
+        count={bars.length}
+        className="compact-node-health-tooltip"
+      />
       {bars.map((bucket, index) => {
         const slot = healthBarSlotModel(bucket, kind);
         const style = {
@@ -323,15 +319,13 @@ function HealthBars({
 }
 
 function CompactHealthItem({
-  icon,
   label,
   value,
   unit,
   color,
   children,
 }: {
-  icon: ReactNode;
-  label: string;
+  label: ReactNode;
   value: string;
   unit?: string;
   color: string;
@@ -341,7 +335,6 @@ function CompactHealthItem({
     <div className="compact-node-health-item">
       <div className="compact-node-health-head">
         <span className="compact-node-health-label">
-          {icon}
           {label}
         </span>
         <strong className="compact-node-health-value tabular" style={{ color }}>
@@ -646,6 +639,7 @@ function CompactTrafficBar({
 // ~60s 才刷新一次),所以在 ping 数据真正变化前,跳过重渲染 latency/loss HealthBars
 // 这棵子树 —— 它是每 tick DOM 开销的大头。
 const CompactNodeHealth = memo(function CompactNodeHealth({
+  uuid,
   ping,
   pingBuckets,
   latencyColor,
@@ -654,6 +648,7 @@ const CompactNodeHealth = memo(function CompactNodeHealth({
   pingLoading,
   pingError,
 }: {
+  uuid: string;
   ping: PingOverviewItem;
   pingBuckets: PingOverviewBucket[];
   latencyColor: string;
@@ -679,8 +674,13 @@ const CompactNodeHealth = memo(function CompactNodeHealth({
       }
     >
       <CompactHealthItem
-        icon={<Clock3 size={12} />}
-        label={t("card.latency")}
+        label={
+          <>
+            {/* 只显示线路名，「延迟」「丢包」两个字和图标都不要（站长 2026-10-21），文字给读屏留着。 */}
+            <span className="sr-only">{t("card.latency")}</span>
+            <SingleLineName uuid={uuid} separator={false} />
+          </>
+        }
         value={ping.lastValue != null ? Math.round(ping.lastValue).toString() : emptyText}
         unit={ping.lastValue != null ? "ms" : undefined}
         color={latencyColor}
@@ -688,8 +688,7 @@ const CompactNodeHealth = memo(function CompactNodeHealth({
         <HealthBars buckets={pingBuckets} kind="latency" />
       </CompactHealthItem>
       <CompactHealthItem
-        icon={<Unplug size={12} />}
-        label={t("card.loss")}
+        label={<span className="sr-only">{t("card.loss")}</span>}
         value={ping.loss != null ? ping.loss.toFixed(1) : emptyText}
         unit={ping.loss != null ? "%" : undefined}
         color={lossColor}
@@ -775,6 +774,7 @@ export const CompactNodeCard = memo(function CompactNodeCard({
         />
       ) : (
         <CompactNodeHealth
+          uuid={uuid}
           ping={ping}
           pingBuckets={pingBuckets}
           latencyColor={latencyColor}
