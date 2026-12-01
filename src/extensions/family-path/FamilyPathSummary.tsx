@@ -290,7 +290,11 @@ export function FamilyPathSummary({
       <div className="family-summary-heading">
         <span>{ft("family.title")}</span>
         <span>
-          {site.error ? ft("family.dataError") : density === "large" ? ft("family.week") : "Mbps"}
+          {site.error
+            ? ft("family.dataError")
+            : density === "large"
+              ? `Mbps · ${ft("family.week")}`
+              : "Mbps"}
         </span>
       </div>
       {families.map((family) => {
@@ -346,22 +350,23 @@ export function FamilyPathSummary({
               )}
             </span>
             <span className="family-speeds" title={buildBandwidthTooltip(path)}>
-              {density === "large" && hasSingle ? (
-                <span className="family-down">
-                  ↓ <em className="family-stream-tag">{ft("family.singleShort")}</em>
-                  <b>{formatMbps(path?.vps_to_home_single_mbps)}</b>
-                  <span className="family-stream-sep">/</span>
-                  <b>{formatMbps(path?.vps_to_home_mbps)}</b>
+              <span className="family-speed-pair">
+                {density === "large" && hasSingle ? (
+                  <span className="family-down">
+                    ↓ <em className="family-stream-tag">{ft("family.singleShort")}</em>
+                    <b>{formatMbps(path?.vps_to_home_single_mbps)}</b>
+                    <span className="family-stream-sep">/</span>
+                    <b>{formatMbps(path?.vps_to_home_mbps)}</b>
+                  </span>
+                ) : (
+                  <span className="family-down">
+                    ↓ <b>{formatMbps(primaryDown)}</b>
+                  </span>
+                )}
+                <span className="family-up">
+                  ↑ <b>{formatMbps(path?.home_to_vps_mbps)}</b>
                 </span>
-              ) : (
-                <span className="family-down">
-                  ↓ <b>{formatMbps(primaryDown)}</b>
-                </span>
-              )}
-              <span className="family-up">
-                ↑ <b>{formatMbps(path?.home_to_vps_mbps)}</b>
               </span>
-              {density === "large" && <small>Mbps</small>}
               {old && path?.bandwidth_at ? (
                 <small className="family-old">{ft("family.lastSuccess")}</small>
               ) : null}

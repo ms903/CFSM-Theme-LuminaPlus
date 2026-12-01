@@ -45,7 +45,7 @@
   display: flex;
   flex: 1 1 0;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
   font-size: 12.5px;
   line-height: 1.45;
@@ -124,12 +124,20 @@ a.family-summary-link:hover {
 
 .family-speeds {
   display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 3px 8px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
   margin-left: auto;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
+}
+
+.family-speed-pair {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: nowrap;
+  gap: 7px;
+  white-space: nowrap;
 }
 
 .family-speeds b {
@@ -142,7 +150,6 @@ a.family-summary-link:hover {
 }
 
 .family-speeds .family-old {
-  flex-basis: 100%;
   text-align: right;
   font-size: 10px;
 }
@@ -178,9 +185,9 @@ a.family-summary-link:hover {
 }
 
 .family-sparkline {
-  flex: 0 1 68px;
-  width: 68px;
-  min-width: 38px;
+  flex: 0 1 60px;
+  width: 60px;
+  min-width: 40px;
   height: 24px;
   overflow: visible;
 }

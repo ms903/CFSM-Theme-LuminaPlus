@@ -148,6 +148,8 @@ const basePath: FamilyPath = {
       rtt_mdev_ms: 0.5,
       rtt_median_ms: 21.2,
       rtt_p95_ms: 22.6,
+      jitter_ms: 0.4,
+      loss_percent: 0,
     },
   },
 };
@@ -356,7 +358,7 @@ describe("independent family-path i18n & zod/mini schemas", () => {
     expect(realBackendV2Parsed.schedule?.schedule_hour).toBe(21);
     expect(formatScheduleWindow(realBackendV2Parsed.schedule)).toBe("21:00–23:00 CST");
 
-    // Also supports optional alias fields and empty partial schedule without rejecting
+    // Also supports optional alias fields and returns null (never fabricated 21:00) when schedule is null or empty
     const aliasSchedule = FamilySnapshotSchema.parse({
       can_trigger: false,
       bandwidth_interval_hours: 24,
@@ -364,16 +366,23 @@ describe("independent family-path i18n & zod/mini schemas", () => {
       paths: [],
     });
     expect(formatScheduleWindow(aliasSchedule.schedule)).toBe("02:30–04:00 UTC");
+    expect(formatScheduleWindow(null)).toBeNull();
     expect(
       formatScheduleWindow(
         FamilySnapshotSchema.parse({
           can_trigger: false,
-          bandwidth_interval_hours: 24,
+          bandwidth_interval_hours: 6,
           schedule: {},
           paths: [],
         }).schedule,
       ),
-    ).toBe("21:00–23:00 CST");
+    ).toBeNull();
+
+    // BandwidthIcmpSchema parses both v1 (without jitter_ms/loss_percent) and v2 (with jitter_ms/loss_percent)
+    expect(legacyParsed.paths[0]?.bandwidth_details?.icmp?.jitter_ms).toBeNull();
+    expect(legacyParsed.paths[0]?.bandwidth_details?.icmp?.loss_percent).toBeNull();
+    expect(realBackendV2Parsed.paths[0]?.bandwidth_details?.icmp?.jitter_ms).toBe(0.4);
+    expect(realBackendV2Parsed.paths[0]?.bandwidth_details?.icmp?.loss_percent).toBe(0);
   });
 });
 
@@ -385,12 +394,15 @@ describe("card summary, true 100% packet loss visibility, and single/multi bandw
     expect(container.querySelectorAll('[data-family="ipv6"]')).toHaveLength(2);
     expect(container.querySelector('[data-family="ipv6"]')?.textContent).toContain("待采集");
 
+    const largeHeading = container.querySelector(".family-summary-large .family-summary-heading");
+    expect(largeHeading?.textContent).toContain("Mbps · 近 7 天");
     const largeIpv4 = container.querySelector('.family-summary-large [data-family="ipv4"]');
     const compactIpv4 = container.querySelector('.family-summary-compact [data-family="ipv4"]');
     expect(largeIpv4?.querySelector(".family-down")?.textContent).toContain("247");
     expect(largeIpv4?.querySelector(".family-down")?.textContent).toContain("685");
     expect(compactIpv4?.querySelector(".family-down")?.textContent).toBe("↓ 685");
     expect(largeIpv4?.querySelector(".family-up")?.textContent).toContain("↑ 76.4");
+    expect(largeIpv4?.querySelector(".family-speeds")?.textContent).not.toContain("Mbps");
 
     const tooltip = buildBandwidthTooltip(basePath);
     expect(tooltip).toContain("247 Mbps");
@@ -566,7 +578,7 @@ describe("detail panel, D1-safe latency history caching, and legacy history comp
             vps_to_home_single: null,
             vps_to_home: { seconds: 15, sent_bytes: null, retransmits: 22, mss_bytes: null, mss_source: null, retransmit_rate_pct: null },
             home_to_vps: { seconds: 15, sent_bytes: null, retransmits: 5, mss_bytes: null, mss_source: null, retransmit_rate_pct: null },
-            icmp: { sent: 30, received: 30, rtt_avg_ms: 40.2, rtt_mdev_ms: 0.8, rtt_median_ms: null, rtt_p95_ms: null },
+            icmp: { sent: 30, received: 30, rtt_avg_ms: 40.2, rtt_mdev_ms: 0.8, rtt_median_ms: null, rtt_p95_ms: null, jitter_ms: null, loss_percent: null },
           },
         },
         {
@@ -817,5 +829,96 @@ describe("detail panel, D1-safe latency history caching, and legacy history comp
     });
     await flush();
     expect(container.textContent).not.toContain("查看 7 天延迟历史需站长登录或只读口令");
+  });
+
+  it("suppresses ICMP split/comparison when both UDP and ICMP stopped 43 minutes ago, and never fabricates 21:00–23:00 CST when schedule is null", async () => {
+    const fortyThreeMinAgo = now - 43 * 60_000;
+    expect(
+      icmpDivergenceMs(
+        {
+          rtt_median_ms: 75,
+          icmp_rtt_median_ms: 35,
+          latency_at: fortyThreeMinAgo,
+          icmp_at: fortyThreeMinAgo,
+        },
+        now,
+      ),
+    ).toBeNull();
+
+    // Case 1: Both UDP and ICMP stopped 43 minutes ago with 40ms gap + legacy schedule: null (6h interval)
+    mocks.getPaths.mockResolvedValue({
+      can_trigger: false,
+      bandwidth_interval_hours: 6,
+      bandwidth_duration_seconds: 15,
+      schedule: null,
+      paths: [
+        {
+          ...basePath,
+          probe_protocol: "quic",
+          vps_to_home_single_mbps: null,
+          rtt_median_ms: 75,
+          icmp_rtt_median_ms: 35,
+          latency_at: fortyThreeMinAgo,
+          icmp_at: fortyThreeMinAgo,
+        },
+      ],
+    });
+
+    await act(async () =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            MemoryRouter,
+            { initialEntries: ["/server/a?section=home-path&family=ipv4"] },
+            createElement(FamilyPathProvider, null, createElement(FamilyPathPanel, { id: "a" })),
+          ),
+        ),
+      ),
+    );
+    await flush();
+
+    expect(container.textContent).not.toContain("疑似 UDP/ICMP 路径分流");
+    expect(container.textContent).not.toContain("21:00–23:00 CST");
+    expect(container.textContent).toContain("每 6 小时自动");
+    expect(container.textContent).toContain("带宽每 6 小时自动测试");
+
+    // Case 2: Both UDP (100% loss) and ICMP stopped 43 minutes ago -> must NOT render "UDP 100% 丢包 · ICMP ..."
+    client.clear();
+    mocks.getPaths.mockResolvedValue({
+      can_trigger: false,
+      bandwidth_interval_hours: 6,
+      bandwidth_duration_seconds: 15,
+      schedule: null,
+      paths: [
+        {
+          ...basePath,
+          latency_status: "error",
+          rtt_median_ms: null,
+          loss_percent: 100,
+          icmp_rtt_median_ms: 35,
+          latency_at: fortyThreeMinAgo,
+          icmp_at: fortyThreeMinAgo,
+        },
+      ],
+    });
+
+    await act(async () =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            MemoryRouter,
+            { initialEntries: ["/server/a?section=home-path&family=ipv4"] },
+            createElement(FamilyPathProvider, null, createElement(FamilyPathPanel, { id: "a" })),
+          ),
+        ),
+      ),
+    );
+    await flush();
+
+    expect(container.textContent).not.toContain("UDP 100% 丢包 · ICMP");
   });
 });

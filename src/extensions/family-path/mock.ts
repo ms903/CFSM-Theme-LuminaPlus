@@ -69,6 +69,8 @@ function makeV2Details(
       rtt_mdev_ms: 0.6,
       rtt_median_ms: icmpRtt,
       rtt_p95_ms: icmpRtt + 1.8,
+      jitter_ms: 0.5,
+      loss_percent: (Math.max(0, icmpLost) * 100) / 20,
     },
   };
 }
@@ -103,6 +105,8 @@ function makeLegacyDetails(downRetrans: number, upRetrans: number, icmpRtt = 42.
       rtt_mdev_ms: 1.1,
       rtt_median_ms: null,
       rtt_p95_ms: null,
+      jitter_ms: null,
+      loss_percent: null,
     },
   };
 }

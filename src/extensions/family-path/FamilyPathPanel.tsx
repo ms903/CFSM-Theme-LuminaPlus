@@ -27,6 +27,7 @@ import {
   HOME_BANDWIDTH_SERIES,
   ICMP_FRESHNESS_MAX_SKEW_MS,
   icmpDivergenceMs,
+  isIcmpComparisonFresh,
   isPathActive,
   pathChartPoints,
   pathKey,
@@ -69,7 +70,7 @@ export function formatIcmpSnapshot(details: BandwidthDetails | null | undefined)
   const icmp = details?.icmp;
   if (!icmp || !(icmp.sent > 0)) return "—";
   const lost = Math.max(0, icmp.sent - icmp.received);
-  const lossPct = ((lost * 100) / icmp.sent).toFixed(1);
+  const lossPct = (icmp.loss_percent ?? (lost * 100) / icmp.sent).toFixed(1);
   const rtt = icmp.rtt_median_ms ?? icmp.rtt_avg_ms;
   return `${lossPct}% (${lost}/${icmp.sent})${rtt != null ? ` · ${rtt.toFixed(1)} ms` : ""}`;
 }
@@ -185,25 +186,14 @@ export function FamilyPathPanel({ id }: { id: string }) {
   const icmpOld = Boolean(
     path && path.icmp_at > 0 && now - path.icmp_at > ICMP_FRESHNESS_MAX_SKEW_MS,
   );
-  const icmpFreshAgainstUdp = Boolean(
-    path &&
-      path.icmp_at > 0 &&
-      path.latency_at > 0 &&
-      Math.abs(path.latency_at - path.icmp_at) <= ICMP_FRESHNESS_MAX_SKEW_MS,
-  );
+  const icmpFreshAgainstUdp = isIcmpComparisonFresh(path, now);
   const points = history.data?.points ?? EMPTY;
   const scheduleWindow = formatScheduleWindow(site.schedule);
-  const isV2Site = Boolean(
-    site.schedule ||
-      paths.some(
-        (p) =>
-          p.probe_protocol === "udp-echo" ||
-          p.vps_to_home_single_mbps != null ||
-          p.bandwidth_details?.version === 2,
-      ),
-  );
+  const scheduleBadgeText = scheduleWindow
+    ? ft("family.scheduleBadge", { window: scheduleWindow })
+    : ft("family.intervalBadge", { h: site.bandwidth_interval_hours });
   const protoLabel = probeProtocolLabel(path?.probe_protocol);
-  const divergence = icmpDivergenceMs(path);
+  const divergence = icmpDivergenceMs(path, now);
   const details = path?.bandwidth_details;
   const durationNote = formatDurationFooter(details);
 
@@ -224,7 +214,7 @@ export function FamilyPathPanel({ id }: { id: string }) {
       title={ft("family.panel")}
       className="family-panel"
       description={
-        isV2Site
+        scheduleWindow
           ? ft("family.panelDescV2", { window: scheduleWindow })
           : ft("family.panelDescLegacy", { h: site.bandwidth_interval_hours })
       }
@@ -384,9 +374,7 @@ export function FamilyPathPanel({ id }: { id: string }) {
         <article className="family-overview-card">
           <header className="family-overview-head">
             <span className="family-overview-title">{ft("family.groupBandwidth")}</span>
-            <span className="family-window-badge">
-              {ft("family.scheduleBadge", { window: scheduleWindow })}
-            </span>
+            <span className="family-window-badge">{scheduleBadgeText}</span>
           </header>
           <div className="family-kpi-row is-three">
             <div className="family-kpi family-single">
@@ -478,7 +466,7 @@ export function FamilyPathPanel({ id }: { id: string }) {
         <div className="family-subchart-head">
           <div className="family-subchart-title">
             <h3>{ft("family.bandwidthChartTitle")}</h3>
-            <span>Mbps · {ft("family.scheduleBadge", { window: scheduleWindow })}</span>
+            <span>Mbps · {scheduleBadgeText}</span>
           </div>
           <div className="family-subchart-actions">
             <div className="instance-segmented" aria-label={ft("family.records")}>

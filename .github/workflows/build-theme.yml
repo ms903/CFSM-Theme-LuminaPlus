@@ -44,15 +44,15 @@ jobs:
         id: target
         run: |
           set -euo pipefail
-          case "${GITHUB_REF_NAME}" in
-            main)
+          case "${GITHUB_REF}" in
+            refs/heads/main)
               echo "branch=dist" >> "$GITHUB_OUTPUT"
               ;;
-            preview*)
+            refs/heads/preview*)
               echo "branch=dist-preview" >> "$GITHUB_OUTPUT"
               ;;
             *)
-              echo "::error::Refusing to publish from branch '${GITHUB_REF_NAME}'. Only 'main -> dist' and 'preview* -> dist-preview' are allowed."
+              echo "::error::Refusing to publish from ref '${GITHUB_REF}'. Only 'refs/heads/main -> dist' and 'refs/heads/preview* -> dist-preview' are allowed."
               exit 1
               ;;
           esac

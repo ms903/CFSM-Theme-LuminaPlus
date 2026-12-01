@@ -60,18 +60,18 @@ if git remote get-url "${UPSTREAM_REMOTE}" >/dev/null 2>&1; then
   elif git rev-parse --verify --quiet "${TARGET_REF}" >/dev/null; then
     echo "[sync-upstream] Network fetch skipped/unavailable; using cached ${TARGET_REF} ($(git rev-parse --short "${TARGET_REF}"))."
   else
-    echo "[sync-upstream] Error: unable to fetch ${TARGET_REF} and no local ref exists." >&2
+    echo "[sync-upstream] Error: unable to fetch ${TARGET_REF} from remote '${UPSTREAM_REMOTE}' and no local cached ref exists." >&2
     exit 1
   fi
 elif git rev-parse --verify --quiet "${TARGET_REF}" >/dev/null; then
-  echo "[sync-upstream] Using existing ref ${TARGET_REF} ($(git rev-parse --short "${TARGET_REF}"))."
+  echo "[sync-upstream] Using existing cached ref ${TARGET_REF} ($(git rev-parse --short "${TARGET_REF}"))."
 else
-  # Offline / cloned verification fallback: try fetching directly into a temporary ref, else compare against merge-base/HEAD.
-  if git fetch --no-tags "${UPSTREAM_URL}" "${UPSTREAM_BRANCH}:refs/remotes/${UPSTREAM_REMOTE}/${UPSTREAM_BRANCH}" 2>/dev/null; then
-    echo "[sync-upstream] Fetched ${TARGET_REF} from ${UPSTREAM_URL}."
+  if git fetch --no-tags "${UPSTREAM_URL}" "${UPSTREAM_BRANCH}" 2>/dev/null; then
+    TARGET_REF="FETCH_HEAD"
+    echo "[sync-upstream] Fetched ${UPSTREAM_URL} (${UPSTREAM_BRANCH}) -> $(git rev-parse --short "${TARGET_REF}")."
   else
-    echo "[sync-upstream] Notice: remote '${UPSTREAM_REMOTE}' not configured and network unavailable; falling back to HEAD (${CURRENT_HEAD::7}) self-check."
-    TARGET_REF="HEAD"
+    echo "[sync-upstream] Error: remote '${UPSTREAM_REMOTE}' is not configured, '${UPSTREAM_URL}' (${UPSTREAM_BRANCH}) is unreachable, and no cached '${TARGET_REF}' ref exists." >&2
+    exit 1
   fi
 fi
 
