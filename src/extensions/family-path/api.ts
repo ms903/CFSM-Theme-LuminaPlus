@@ -67,10 +67,17 @@ export const PathPointSchema = z.looseObject({
 export type PathPoint = z.output<typeof PathPointSchema>;
 
 export const FamilyScheduleSchema = z.looseObject({
-  timezone: z.string(),
-  hour: z.number(),
-  minute: z.number(),
+  duration_seconds: nullableNumber,
+  interval_hours: nullableNumber,
+  schedule_timezone: z.nullish(z.string()),
+  schedule_hour: nullableNumber,
+  schedule_minute: nullableNumber,
+  timezone: z.nullish(z.string()),
+  hour: nullableNumber,
+  minute: nullableNumber,
   window_minutes: nullableNumber,
+  max_auto_attempts: nullableNumber,
+  retry_delay_minutes: nullableNumber,
   single_stream_seconds: nullableNumber,
   multi_stream_seconds: nullableNumber,
   upload_seconds: nullableNumber,
@@ -298,25 +305,36 @@ export function probeProtocolLabel(protocol: string | null | undefined): "UDP Ec
   return protocol === "udp-echo" ? "UDP Echo" : "QUIC";
 }
 
+export const ICMP_FRESHNESS_MAX_SKEW_MS = 15 * 60_000;
+
 export function icmpDivergenceMs(
-  path: Pick<FamilyPath, "rtt_median_ms" | "icmp_rtt_median_ms"> | undefined,
+  path:
+    | Pick<FamilyPath, "rtt_median_ms" | "icmp_rtt_median_ms" | "latency_at" | "icmp_at">
+    | undefined,
 ): number | null {
   if (!path || path.rtt_median_ms == null || path.icmp_rtt_median_ms == null) return null;
   if (!Number.isFinite(path.rtt_median_ms) || !Number.isFinite(path.icmp_rtt_median_ms)) return null;
+  if (
+    !(path.icmp_at > 0) ||
+    !(path.latency_at > 0) ||
+    Math.abs(path.latency_at - path.icmp_at) > ICMP_FRESHNESS_MAX_SKEW_MS
+  ) {
+    return null;
+  }
   return path.rtt_median_ms - path.icmp_rtt_median_ms;
 }
 
 export function formatScheduleWindow(schedule: FamilySchedule | null | undefined): string {
   const pad = (n: number) => String(Math.max(0, Math.floor(n))).padStart(2, "0");
-  const hour = schedule?.hour ?? 21;
-  const minute = schedule?.minute ?? 0;
+  const hour = schedule?.schedule_hour ?? schedule?.hour ?? 21;
+  const minute = schedule?.schedule_minute ?? schedule?.minute ?? 0;
   const windowMinutes = schedule?.window_minutes ?? 120;
   const totalStart = hour * 60 + minute;
   const totalEnd = (totalStart + windowMinutes) % 1440;
   const endHour = Math.floor(totalEnd / 60);
   const endMinute = totalEnd % 60;
-  const tz =
-    !schedule?.timezone || schedule.timezone === "Asia/Shanghai" ? "CST" : schedule.timezone;
+  const rawTimezone = schedule?.schedule_timezone ?? schedule?.timezone;
+  const tz = !rawTimezone || rawTimezone === "Asia/Shanghai" ? "CST" : rawTimezone;
   return `${pad(hour)}:${pad(minute)}–${pad(endHour)}:${pad(endMinute)} ${tz}`;
 }
 

@@ -5,11 +5,13 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setLanguage } from "@/i18n";
+import { ApiRequestError } from "@/services/api";
 import {
   FamilySnapshotSchema,
   formatMbps,
   formatRetransmitRate,
   formatScheduleWindow,
+  icmpDivergenceMs,
   LatencyHistoryResponseSchema,
   lossSeverity,
   pathChartPoints,
@@ -204,10 +206,14 @@ beforeEach(() => {
     bandwidth_interval_hours: 24,
     bandwidth_duration_seconds: null,
     schedule: {
-      timezone: "Asia/Shanghai",
-      hour: 21,
-      minute: 0,
+      duration_seconds: 15,
+      interval_hours: 24,
+      schedule_timezone: "Asia/Shanghai",
+      schedule_hour: 21,
+      schedule_minute: 0,
       window_minutes: 120,
+      max_auto_attempts: 3,
+      retry_delay_minutes: 15,
       single_stream_seconds: 6,
       multi_stream_seconds: 10,
       upload_seconds: 5,
@@ -325,7 +331,49 @@ describe("independent family-path i18n & zod/mini schemas", () => {
       status: "testing",
     });
     expect(triggerParsed.already_active).toBe(true);
-    expect(formatScheduleWindow({ timezone: "Asia/Shanghai", hour: 21, minute: 0, window_minutes: 120, single_stream_seconds: 6, multi_stream_seconds: 10, upload_seconds: 5, warmup_seconds: 2, multi_streams: 4 })).toBe("21:00–23:00 CST");
+    const realBackendV2Parsed = FamilySnapshotSchema.parse({
+      can_trigger: true,
+      bandwidth_interval_hours: 24,
+      bandwidth_duration_seconds: 15,
+      schedule: {
+        duration_seconds: 15,
+        interval_hours: 24,
+        schedule_timezone: "Asia/Shanghai",
+        schedule_hour: 21,
+        schedule_minute: 0,
+        window_minutes: 120,
+        max_auto_attempts: 3,
+        retry_delay_minutes: 15,
+        single_stream_seconds: 6,
+        multi_stream_seconds: 10,
+        upload_seconds: 5,
+        warmup_seconds: 2,
+        multi_streams: 4,
+      },
+      paths: [{ ...basePath }],
+    });
+    expect(realBackendV2Parsed.schedule?.schedule_timezone).toBe("Asia/Shanghai");
+    expect(realBackendV2Parsed.schedule?.schedule_hour).toBe(21);
+    expect(formatScheduleWindow(realBackendV2Parsed.schedule)).toBe("21:00–23:00 CST");
+
+    // Also supports optional alias fields and empty partial schedule without rejecting
+    const aliasSchedule = FamilySnapshotSchema.parse({
+      can_trigger: false,
+      bandwidth_interval_hours: 24,
+      schedule: { timezone: "UTC", hour: 2, minute: 30, window_minutes: 90 },
+      paths: [],
+    });
+    expect(formatScheduleWindow(aliasSchedule.schedule)).toBe("02:30–04:00 UTC");
+    expect(
+      formatScheduleWindow(
+        FamilySnapshotSchema.parse({
+          can_trigger: false,
+          bandwidth_interval_hours: 24,
+          schedule: {},
+          paths: [],
+        }).schedule,
+      ),
+    ).toBe("21:00–23:00 CST");
   });
 });
 
@@ -648,5 +696,126 @@ describe("detail panel, D1-safe latency history caching, and legacy history comp
       })!.json(),
     );
     expect(trig2.already_active).toBe(true);
+  });
+
+  it("guards ICMP divergence against stale samples (>15m) and guides guests back to 24h on 7d 401", async () => {
+    expect(
+      icmpDivergenceMs({
+        rtt_median_ms: 70,
+        icmp_rtt_median_ms: 40,
+        latency_at: now,
+        icmp_at: now - 5 * 60_000,
+      }),
+    ).toBe(30);
+    expect(
+      icmpDivergenceMs({
+        rtt_median_ms: 70,
+        icmp_rtt_median_ms: 40,
+        latency_at: now,
+        icmp_at: now - 16 * 60_000,
+      }),
+    ).toBeNull();
+    expect(
+      icmpDivergenceMs({
+        rtt_median_ms: 70,
+        icmp_rtt_median_ms: 40,
+        latency_at: now,
+        icmp_at: 0,
+      }),
+    ).toBeNull();
+
+    const staleIcmpPath: FamilyPath = {
+      ...basePath,
+      rtt_median_ms: 75,
+      icmp_rtt_median_ms: 35,
+      latency_at: now,
+      icmp_at: now - 25 * 60_000,
+    };
+    mocks.getPaths.mockResolvedValue({
+      can_trigger: false,
+      bandwidth_interval_hours: 24,
+      bandwidth_duration_seconds: 15,
+      schedule: {
+        duration_seconds: 15,
+        interval_hours: 24,
+        schedule_timezone: "Asia/Shanghai",
+        schedule_hour: 21,
+        schedule_minute: 0,
+        window_minutes: 120,
+      },
+      paths: [staleIcmpPath],
+    });
+    mocks.getLatencyHistory.mockImplementation(async (_id: string, _family: string, h: number) => {
+      if (h === 168) {
+        throw new (ApiRequestError as unknown as new (msg: string, status: number) => Error)(
+          "Unauthorized",
+          401,
+        );
+      }
+      return {
+        server_id: "a",
+        family: "ipv4",
+        hours: 24,
+        bucket_minutes: 10,
+        points: [
+          {
+            bucket_start: now - 10 * 60_000,
+            sample_count: 10,
+            rtt_median_avg_ms: 22,
+            rtt_p95_max_ms: 25,
+            loss_avg_percent: 0,
+            loss_max_percent: 0,
+            icmp_sample_count: 2,
+            icmp_rtt_median_avg_ms: 21,
+            icmp_loss_avg_percent: 0,
+            icmp_loss_max_percent: 0,
+          },
+        ],
+      };
+    });
+
+    await act(async () =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            MemoryRouter,
+            { initialEntries: ["/server/a?section=home-path&family=ipv4"] },
+            createElement(FamilyPathProvider, null, createElement(FamilyPathPanel, { id: "a" })),
+          ),
+        ),
+      ),
+    );
+    await flush();
+
+    // Stale ICMP (>15m) must NOT claim UDP/ICMP route split and must show stale badge
+    expect(container.textContent).not.toContain("疑似 UDP/ICMP 路径分流");
+    expect(container.textContent).toContain("数据较旧");
+    expect(container.querySelectorAll('[data-testid="uplot-mock"]').length).toBeGreaterThanOrEqual(
+      1,
+    );
+
+    // Switch latency chart to 7d -> receives 401 -> shows auth prompt + Back to 24h button
+    const sevenDayBtn = [...container.querySelectorAll('.family-subchart button')].find(
+      (btn) => btn.textContent === "7 天",
+    ) as HTMLButtonElement | undefined;
+    expect(sevenDayBtn).toBeDefined();
+    await act(async () => {
+      sevenDayBtn!.click();
+    });
+    await flush();
+
+    expect(container.textContent).toContain("查看 7 天延迟历史需站长登录或只读口令");
+    const backBtn = [...container.querySelectorAll("button")].find(
+      (btn) => btn.textContent === "切回 24 小时",
+    ) as HTMLButtonElement | undefined;
+    expect(backBtn).toBeDefined();
+
+    await act(async () => {
+      backBtn!.click();
+    });
+    await flush();
+    expect(container.textContent).not.toContain("查看 7 天延迟历史需站长登录或只读口令");
   });
 });

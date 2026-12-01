@@ -470,10 +470,12 @@ export function FamilyLatencyChart({
   const icmpAvgLoss = useMemo(() => bundle.buckets.map((b) => b.icmpLossAvg), [bundle.buckets]);
   const icmpMaxLoss = useMemo(() => bundle.buckets.map((b) => b.icmpLossMax), [bundle.buckets]);
 
-  const unsupported =
-    query.error instanceof Error &&
-    "status" in query.error &&
-    (query.error as { status?: number }).status === 404;
+  const errorStatus =
+    query.error instanceof Error && "status" in query.error
+      ? (query.error as { status?: number }).status
+      : undefined;
+  const unsupported = errorStatus === 404;
+  const unauthorized = errorStatus === 401;
 
   if (unsupported) return null;
 
@@ -532,16 +534,26 @@ export function FamilyLatencyChart({
       </div>
 
       {query.isError ? (
-        <div className="family-history-notice" role="alert">
-          <span>{ft("family.latencyError")}</span>
-          <button
-            type="button"
-            className="control-button family-test"
-            onClick={() => void query.refetch()}
-          >
-            <RefreshCw size={13} aria-hidden />
-            {ft("family.retry")}
-          </button>
+        <div className="family-history-notice" role={unauthorized ? "status" : "alert"}>
+          <span>{ft(unauthorized ? "family.latencyAuthRequired" : "family.latencyError")}</span>
+          {unauthorized && hours !== 24 ? (
+            <button
+              type="button"
+              className="control-button family-test"
+              onClick={() => setHours(24)}
+            >
+              {ft("family.backTo24h")}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="control-button family-test"
+              onClick={() => void query.refetch()}
+            >
+              <RefreshCw size={13} aria-hidden />
+              {ft("family.retry")}
+            </button>
+          )}
         </div>
       ) : query.isPending ? (
         <div className="family-history-notice">

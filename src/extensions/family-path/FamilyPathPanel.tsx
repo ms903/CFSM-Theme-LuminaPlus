@@ -25,6 +25,7 @@ import {
   formatScheduleWindow,
   getFamilyHistory,
   HOME_BANDWIDTH_SERIES,
+  ICMP_FRESHNESS_MAX_SKEW_MS,
   icmpDivergenceMs,
   isPathActive,
   pathChartPoints,
@@ -181,6 +182,15 @@ export function FamilyPathPanel({ id }: { id: string }) {
   const submitting = pending.has(actionKey);
   const old = path && bandwidthOld(path, now, site.bandwidth_interval_hours);
   const latencyOld = Boolean(path && path.latency_at > 0 && now - path.latency_at > 3 * 60_000);
+  const icmpOld = Boolean(
+    path && path.icmp_at > 0 && now - path.icmp_at > ICMP_FRESHNESS_MAX_SKEW_MS,
+  );
+  const icmpFreshAgainstUdp = Boolean(
+    path &&
+      path.icmp_at > 0 &&
+      path.latency_at > 0 &&
+      Math.abs(path.latency_at - path.icmp_at) <= ICMP_FRESHNESS_MAX_SKEW_MS,
+  );
   const points = history.data?.points ?? EMPTY;
   const scheduleWindow = formatScheduleWindow(site.schedule);
   const isV2Site = Boolean(
@@ -311,8 +321,13 @@ export function FamilyPathPanel({ id }: { id: string }) {
         <article className="family-overview-card">
           <header className="family-overview-head">
             <span className="family-overview-title">{ft("family.groupIcmp")}</span>
-            <span className="family-overview-meta" title={fullTime(path?.icmp_at ?? 0)}>
-              {path?.icmp_at ? relativeTime(path.icmp_at, now) : ft("family.icmpPending")}
+            <span
+              className={`family-overview-meta${icmpOld ? " family-warning" : ""}`}
+              title={fullTime(path?.icmp_at ?? 0)}
+            >
+              {path?.icmp_at
+                ? `${relativeTime(path.icmp_at, now)}${icmpOld ? ` · ${ft("family.stale")}` : ""}`
+                : ft("family.icmpPending")}
             </span>
           </header>
           <div className="family-kpi-row is-two">
@@ -352,7 +367,8 @@ export function FamilyPathPanel({ id }: { id: string }) {
                   },
                 )}
               </span>
-            ) : path?.loss_percent != null &&
+            ) : icmpFreshAgainstUdp &&
+              path?.loss_percent != null &&
               path.loss_percent >= 100 &&
               path.icmp_rtt_median_ms != null ? (
               <span className="family-divergence is-split">

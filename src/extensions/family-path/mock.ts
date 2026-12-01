@@ -8,10 +8,17 @@ import type {
 } from "./api";
 
 const SCHEDULE: FamilySchedule = {
-  timezone: "Asia/Shanghai",
-  hour: 21,
-  minute: 0,
+  duration_seconds: 15,
+  interval_hours: 24,
+  schedule_timezone: "Asia/Shanghai",
+  schedule_hour: 21,
+  schedule_minute: 0,
+  timezone: null,
+  hour: null,
+  minute: null,
   window_minutes: 120,
+  max_auto_attempts: 3,
+  retry_delay_minutes: 15,
   single_stream_seconds: 6,
   multi_stream_seconds: 10,
   upload_seconds: 5,
@@ -512,6 +519,9 @@ export function handleFamilyPathMockRequest(url: URL, init?: RequestInit): Respo
     const serverId = url.searchParams.get("server_id") ?? "tokyo-edge-01";
     const family = (url.searchParams.get("family") === "ipv6" ? "ipv6" : "ipv4") as IpFamily;
     const hours = Number(url.searchParams.get("hours")) === 168 ? 168 : 24;
+    if (guestMode && hours > 24 && !window.localStorage.getItem("jwt_token")) {
+      return jsonResponse({ error: "Unauthorized", code: 401 }, 401);
+    }
     const { bucketMinutes, points } = buildLatencyHistory(serverId, family, hours, now);
     return jsonResponse({
       server_id: serverId,
